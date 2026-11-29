@@ -47,6 +47,14 @@ dsh plugin --profile web add link:"$PWD"
 
 配置了 HMR 的 profile（出厂 `web` 模板即是）会在保存后热重组；否则重启 `dsh web`。之后**刷新浏览器页面**即可看到入口。
 
+> **桌面应用（Desktop app）注意**：Windows / macOS 的 DeepSeek Harness 桌面端启动的是 **`desktop`** 配置档（profile），而不是 `web`（`dsh --profile desktop …` 会报 *"profile 'desktop' is managed exclusively by the Electron application"*）。插件必须装进 `desktop`：
+>
+> ```bash
+> dsh plugin --profile desktop add link:"$PWD"
+> ```
+>
+> 或直接用桌面端侧边栏 **Plugins（插件）** → 安装本地插件 → 选 `dsh-plugin/`。只装进 `web` 时，`dsh web` 能看到面板，但桌面端看不到——这是最常见的「装了却不见」的原因。
+
 ## 配置（可选）
 
 默认值基本够用；需要覆盖时，写在 profile 的 `cordis.patch.yml` 里（同样是 `ui-novel-reader` 这一行）：
