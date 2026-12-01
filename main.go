@@ -8,10 +8,16 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"image/color"
+	"image/png"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -31,6 +37,12 @@ import (
 
 // version is stamped at build time via -ldflags "-X main.version=<ver>".
 var version = "dev"
+
+// activeDataDir is the --data-dir value, remembered for helpers that need it.
+var activeDataDir string
+
+// dataDir returns the library directory this run uses.
+func dataDir() string { return activeDataDir }
 
 func main() {
 	dataDirFlag := flag.String("data-dir", defaultDataDir(),
@@ -57,6 +69,8 @@ func main() {
 		}
 		return
 	}
+
+	activeDataDir = *dataDirFlag
 
 	args := flag.Args()
 	if len(args) == 0 {
@@ -89,12 +103,14 @@ func main() {
 	case "search":
 		cmd := flag.NewFlagSet("search", flag.ExitOnError)
 		asJSON := cmd.Bool("json", false, "print JSON instead of readable text")
+		code := cmd.String("code", "", "captcha answer to submit with --challenge")
+		challenge := cmd.String("challenge", "", "challenge id a previous run reported")
 		_ = cmd.Parse(reorderMixedFlags(cmd, args[1:]))
 		query := strings.Join(cmd.Args(), " ")
 		if query == "" {
-			fatal(fmt.Errorf("usage: lnreadertui search <query> [--json]"))
+			fatal(fmt.Errorf("usage: lnreadertui search <query> [--json] [--code CODE --challenge ID]"))
 		}
-		runSearch(query, *asJSON)
+		runSearch(query, *asJSON, *code, *challenge)
 
 	case "detail":
 		cmd := flag.NewFlagSet("detail", flag.ExitOnError)
@@ -240,11 +256,20 @@ var runApp = func(p *tui.App) error {
 
 // ---------- search ----------
 
-func runSearch(query string, asJSON bool) {
+func runSearch(query string, asJSON bool, code, challenge string) {
 	ctx := ctxWithInterrupt()
-	res, err := site.Search(ctx, query)
+	session, err := site.OpenSession(dataDir())
 	if err != nil {
 		fatal(err)
+	}
+	res, err := searchWithSession(ctx, session, query, code, challenge, asJSON)
+	session.Close()
+	if err != nil {
+		fatal(err)
+	}
+	if res == nil {
+		// The question was reported to the caller (JSON) or answered by a human.
+		return
 	}
 	if asJSON {
 		printJSON(res)
@@ -261,6 +286,113 @@ func runSearch(query string, asJSON bool) {
 		fmt.Printf("%d. %s\n   %s | %s | ★%s | %s\n   %s\n",
 			i+1, b.Title, b.Author, b.Status, b.Rating, b.URL, oneLine(b.Description))
 	}
+}
+
+// challengePayload is the JSON shape a panel renders when search needs a human.
+type challengePayload struct {
+	NeedsChallenge bool   `json:"needsChallenge"`
+	Query          string `json:"query"`
+	Challenge      string `json:"challenge"`
+	Message        string `json:"message"`
+	CaptchaPNG     string `json:"captchaPng,omitempty"`
+}
+
+// searchWithSession drives search to completion: it answers an existing
+// challenge, asks a human for the code when stdin is a terminal, or reports the
+// challenge as JSON for a UI to render. A nil result with a nil error means the
+// caller was told to take over.
+func searchWithSession(ctx context.Context, session *site.Session, query, code, challenge string,
+	asJSON bool) (*site.Result, error) {
+
+	if challenge != "" {
+		session.Resume(query, challenge)
+		if strings.TrimSpace(code) == "" {
+			return nil, fmt.Errorf("--challenge needs --code (the four characters in the image)")
+		}
+		return session.Verify(ctx, code)
+	}
+
+	res, err := site.SearchWith(ctx, session, query)
+	var captcha *site.ChallengeError
+	if !errors.As(err, &captcha) {
+		return res, err
+	}
+
+	// A captcha answered by the caller in the same run (panel, scripts).
+	if strings.TrimSpace(code) != "" {
+		return session.Verify(ctx, code)
+	}
+
+	png, imgErr := session.CaptchaPNG(ctx)
+	if asJSON {
+		payload := challengePayload{
+			NeedsChallenge: true, Query: query, Challenge: captcha.ID, Message: captcha.Message,
+		}
+		if imgErr == nil {
+			payload.CaptchaPNG = base64.StdEncoding.EncodeToString(png)
+		}
+		printJSON(payload)
+		return nil, nil
+	}
+	if !term.IsTerminal(os.Stdin.Fd()) {
+		return nil, fmt.Errorf("%w\nrun it again with --code CODE --challenge %s after reading the image, "+
+			"or run `lnreadertui search` in a terminal", err, captcha.ID)
+	}
+	path, pathErr := writeCaptcha(png)
+	if pathErr == nil {
+		fmt.Printf("站点要求验证码（%s）。图片已保存到 %s\n", captcha.Message, path)
+	}
+	if imgErr == nil {
+		fmt.Println(renderCaptchaANSI(png))
+	}
+	fmt.Printf("验证码（4 位，回车提交）> ")
+	line, readErr := bufio.NewReader(os.Stdin).ReadString('\n')
+	if readErr != nil && strings.TrimSpace(line) == "" {
+		return nil, fmt.Errorf("no captcha answer: %w", readErr)
+	}
+	return session.Verify(ctx, strings.TrimSpace(line))
+}
+
+// toRGBA converts one image pixel to 8-bit RGB.
+func toRGBA(c color.Color) color.RGBA {
+	r, g, b, _ := c.RGBA()
+	return color.RGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8), A: 255}
+}
+
+// writeCaptcha stores the captcha PNG so a human can open it, and returns the
+// path.
+func writeCaptcha(pngBytes []byte) (string, error) {
+	file, err := os.CreateTemp("", "lnreadertui-captcha-*.png")
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	if _, err := file.Write(pngBytes); err != nil {
+		return "", err
+	}
+	return file.Name(), nil
+}
+
+// renderCaptchaANSI draws the captcha with half-block characters so it can be
+// read inside the terminal. Each character cell carries two pixels.
+func renderCaptchaANSI(pngBytes []byte) (string, error) {
+	img, err := png.Decode(bytes.NewReader(pngBytes))
+	if err != nil {
+		return "", err
+	}
+	bounds := img.Bounds()
+	width, height := bounds.Dx(), bounds.Dy()
+	var out strings.Builder
+	for y := 0; y+1 < height; y += 2 {
+		for x := 0; x < width; x++ {
+			top := toRGBA(img.At(bounds.Min.X+x, bounds.Min.Y+y))
+			bottom := toRGBA(img.At(bounds.Min.X+x, bounds.Min.Y+y+1))
+			fmt.Fprintf(&out, "\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm▀",
+				top.R, top.G, top.B, bottom.R, bottom.G, bottom.B)
+		}
+		out.WriteString("\x1b[0m\n")
+	}
+	return out.String(), nil
 }
 
 // ---------- detail ----------

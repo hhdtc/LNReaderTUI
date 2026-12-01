@@ -16,7 +16,6 @@ package site
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -24,7 +23,6 @@ import (
 	"github.com/PuerkitoBio/goquery"
 	fhttp "github.com/bogdanfinn/fhttp"
 	tlsclient "github.com/bogdanfinn/tls-client"
-	"github.com/bogdanfinn/tls-client/profiles"
 )
 
 const (
@@ -39,10 +37,6 @@ const (
 
 // novelURLRe matches a novel address on either host the site has served from.
 var novelURLRe = regexp.MustCompile(`(?:linovelib|bilinovel)\.(?:com|net)/(?:novel|download)/\d+`)
-
-// pageAdressRe splits a served search-page address into origin, host, and path
-// so guard requests and their cookies follow whatever host answered.
-var pageAdressRe = regexp.MustCompile(`^(https?://([^/]+))(/[^?#]*)`)
 
 // Book is a search result (or a novel detail page, when the query matched an
 // exact title and the site redirected to /novel/<id>.html).
@@ -71,80 +65,6 @@ type Error struct{ msg string }
 func (e *Error) Error() string { return e.msg }
 
 func errf(format string, args ...any) error { return &Error{fmt.Sprintf(format, args...)} }
-
-// NewSearchClient returns an HTTP client impersonating Chrome over HTTP/1.1.
-func NewSearchClient() (tlsclient.HttpClient, error) {
-	return tlsclient.NewHttpClient(tlsclient.NewNoopLogger(),
-		tlsclient.WithClientProfile(profiles.Chrome_146),
-		tlsclient.WithForceHttp1(),
-		tlsclient.WithTimeoutSeconds(20),
-		tlsclient.WithCookieJar(tlsclient.NewCookieJar()),
-		tlsclient.WithDefaultHeaders(fhttp.Header{
-			"accept-language": {"zh-CN,zh;q=0.9,en;q=0.8,ja;q=0.7"},
-			"user-agent":      {searchUA},
-		}),
-	)
-}
-
-// runGuard completes the Jieqi search-guard dance on the session.
-// The css/js guard endpoints issue jieqiSearchCss / jieqiSearchJs (the js
-// value arrives inline in the script body), and a redeem request issues
-// jieqiSearchTicket. The search POST then passes.
-func runGuard(ctx context.Context, c tlsclient.HttpClient) error {
-	page, err := doGet(ctx, c, SearchURL, map[string]string{"accept": "text/html"})
-	if err != nil {
-		return err
-	}
-	if page.StatusCode != 200 || page.Body == "" {
-		return errf("bilinovel search page is unreachable")
-	}
-	// The guard lives on whichever host answered: the site has moved hosts
-	// before, and a redirect would silently drop cookies set for the old one.
-	guardURL, host := guardBase(page.FinalURL)
-	if host == "" {
-		return errf("bilinovel search page has no usable address")
-	}
-
-	if _, err := doGet(ctx, c, guardURL+"?search_guard=css", map[string]string{
-		"accept":  "text/css,*/*;q=0.1",
-		"referer": guardURL,
-	}); err != nil {
-		return err
-	}
-
-	js, err := doGet(ctx, c, guardURL+"?search_guard=js", map[string]string{
-		"accept":  "*/*",
-		"referer": guardURL,
-	})
-	if err != nil {
-		return err
-	}
-	// The script body assigns the token inline: `document.cookie="jieqiSearchJs=…; …"`.
-	if m := regexp.MustCompile(`jieqiSearchJs=([^;'"\s]+)`).FindStringSubmatch(js.Body); m != nil {
-		if u, perr := url.Parse(guardURL); perr == nil {
-			c.GetCookieJar().SetCookies(u, []*fhttp.Cookie{{
-				Name: "jieqiSearchJs", Value: m[1], Path: "/", Domain: host,
-			}})
-		}
-	}
-
-	_, err = doGet(ctx, c, fmt.Sprintf("%s?search_guard=redeem&r=%d", guardURL,
-		time.Now().UnixMilli()), map[string]string{
-		"accept":  "*/*",
-		"referer": guardURL,
-	})
-	return err
-}
-
-// guardBase derives the search-page address (scheme, host, and path) to run the
-// guard against from the URL the search page finally answered on.
-func guardBase(finalURL string) (pageURL, host string) {
-	m := pageAdressRe.FindStringSubmatch(finalURL)
-	if m == nil {
-		return SearchURL, ""
-	}
-	return m[1] + m[3], m[2]
-}
 
 type response struct {
 	StatusCode int
@@ -178,72 +98,29 @@ func doGet(ctx context.Context, c tlsclient.HttpClient, u string, headers map[st
 	return &response{StatusCode: resp.StatusCode, Body: string(body), FinalURL: final}, nil
 }
 
-// doSearchOnce runs one guard dance + search POST on a fresh session.
-// The Jieqi ticket is single-use and the site enforces a 5-second minimum
-// between searches per session; a fresh session per attempt keeps repeated
-// searches legal without sleeping.
+// Search searches bilinovel.net with a throwaway session.
 //
-// Line handles the context expiration.
-func doSearchOnce(ctx context.Context, query string) (*Result, error) {
-	c, err := NewSearchClient()
+// The site now answers a search with an image-captcha page (see
+// *ChallengeError); callers that need to answer it must hold a Session open,
+// because the image and its answer share cookies.
+func Search(ctx context.Context, query string) (*Result, error) {
+	s, err := OpenSession("")
 	if err != nil {
 		return nil, err
 	}
-	if err := runGuard(ctx, c); err != nil {
-		return nil, err
-	}
-
-	form := url.Values{"searchkey": {query}}
-	reqCtx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
-	req, err := fhttp.NewRequestWithContext(reqCtx, fhttp.MethodPost, SearchURL,
-		strings.NewReader(form.Encode()))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("content-type", "application/x-www-form-urlencoded")
-	req.Header.Set("accept", "text/html,application/xhtml+xml,application/xml;q=0.9")
-	req.Header.Set("origin", BaseURL)
-	req.Header.Set("referer", SearchURL)
-
-	resp, err := c.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, err := ioReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != 200 || len(body) == 0 {
-		return nil, errf("bilinovel returned an empty response for the search; " +
-			"the site may have changed its anti-bot measures")
-	}
-	text := string(body)
-	final := SearchURL
-	if resp.Request != nil && resp.Request.URL != nil {
-		final = resp.Request.URL.String()
-	}
-	// Exact-title matches redirect to the novel page instead of a list.
-	if novelURLRe.MatchString(final) {
-		book, ok := parseNovelPage(text, final)
-		if !ok {
-			return nil, errf("bilinovel redirected to a novel page that could not be parsed")
-		}
-		return &Result{Total: 1, Books: []Book{book}}, nil
-	}
-	return parseResults(text), nil
+	defer s.Close()
+	return SearchWith(ctx, s, query)
 }
 
-// Search searches bilinovel.net, falling back to relaxed substring queries
-// when the first search yields no results.
-func Search(ctx context.Context, query string) (*Result, error) {
-	result, err := doSearchOnce(ctx, query)
+// SearchWith runs a search on an existing session, falling back to relaxed
+// substring queries when the first search yields no results.
+func SearchWith(ctx context.Context, s *Session, query string) (*Result, error) {
+	result, err := s.Search(ctx, query)
 	if err != nil {
 		return nil, err
 	}
 	if result.Total == 0 {
-		if fb := fuzzyFallback(ctx, query); fb != nil {
+		if fb := fuzzyFallback(ctx, s, query); fb != nil {
 			return fb, nil
 		}
 	}
@@ -375,7 +252,7 @@ const (
 	fallbackMaxCandLen = 12
 )
 
-func fuzzyFallback(ctx context.Context, query string) *Result {
+func fuzzyFallback(ctx context.Context, s *Session, query string) *Result {
 	n := len([]rune(query))
 	if n < 3 {
 		return nil
@@ -398,7 +275,7 @@ func fuzzyFallback(ctx context.Context, query string) *Result {
 				// Defensive cap; original caps via candidate iteration.
 			}
 			subCtx, cancel := withTimeout(ctx, 15*time.Second)
-			result, err := doSearchOnce(subCtx, sub)
+			result, err := s.Search(subCtx, sub)
 			cancel()
 			if err != nil || result.Total == 0 {
 				continue

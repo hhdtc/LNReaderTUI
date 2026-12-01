@@ -108,7 +108,10 @@ export function createNovelReader(options) {
     ['POST', /^\/books\/([^/]+)\/reset$/, (match) => resetProgressRoute(decodeURIComponent(match[1]))],
     ['POST', /^\/books\/([^/]+)\/delete$/, (match) => deleteRoute(decodeURIComponent(match[1]))],
     ['POST', /^\/import$/, (_match, body) => importRoute(body)],
-    ['GET', /^\/search$/, (_match, _body, url) => search(url.searchParams.get('q') ?? '')],
+    ['GET', /^\/search$/, (_match, _body, url) => search(url.searchParams.get('q') ?? '', {
+      challenge: url.searchParams.get('challenge') ?? '',
+      code: url.searchParams.get('code') ?? '',
+    })],
     ['GET', /^\/detail$/, (_match, _body, url) => detail(url.searchParams.get('q') ?? '')],
     ['POST', /^\/download$/, (_match, body) => download(body)],
     ['POST', /^\/update$/, (_match, body) => update(body)],

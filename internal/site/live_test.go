@@ -2,6 +2,7 @@ package site
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -19,6 +20,12 @@ func liveEnabled(t *testing.T) {
 func TestLiveSearch(t *testing.T) {
 	liveEnabled(t)
 	res, err := Search(context.Background(), "斗破苍穹")
+	var challenge *ChallengeError
+	if errors.As(err, &challenge) {
+		// The site answers search with an image captcha a human must read; a
+		// search session can be verified, but a test cannot.
+		t.Skipf("site now requires a captcha (%s)", challenge.Message)
+	}
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}

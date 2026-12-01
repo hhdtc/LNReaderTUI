@@ -3,6 +3,8 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -46,13 +48,23 @@ type App struct {
 
 // New wires the root model.
 func New(store *model.Store, dl *site.Downloader, dataDir string) *App {
+	search := newSearchView(dl)
+	// One session keeps the captcha challenge and its answer on the same
+	// cookies; the site binds the image to the session that asked for it.
+	if session, err := site.OpenSession(dataDir); err == nil {
+		search.searchFn = func(ctx context.Context, q string) (*site.Result, error) {
+			return site.SearchWith(ctx, session, q)
+		}
+		search.verifyFn = session.Verify
+		search.captchaFn = session.CaptchaPNG
+	}
 	return &App{
 		store:   store,
 		dl:      dl,
 		dataDir: dataDir,
 		view:    viewLibrary,
 		library: newLibraryView(store),
-		search:  newSearchView(dl),
+		search:  search,
 		jobs:    newJobsView(store),
 	}
 }
@@ -72,6 +84,9 @@ type searchResultMsg struct {
 	q   string
 	res *site.Result
 	err error
+	// captcha is the image of a challenge the site asked for, when err is a
+	// *site.ChallengeError.
+	captcha []byte
 }
 
 // jobProgressMsg reports download progress or completion.
@@ -176,6 +191,11 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case searchResultMsg:
 		if m.gen != a.search.seq {
 			return a, nil // stale (a newer query replaced it)
+		}
+		var challenge *site.ChallengeError
+		if errors.As(m.err, &challenge) {
+			a.search.showChallenge(&challenge.Challenge, m.captcha)
+			return a, nil
 		}
 		if m.err != nil {
 			a.search.setError(m.err)

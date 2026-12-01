@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -23,6 +24,8 @@ const (
 	searchSearching
 	searchResults
 	searchError
+	// searchChallenge waits for the four characters in the site's captcha.
+	searchChallenge
 )
 
 // typeaheadDelay is how long the query must be stable before a live search.
@@ -59,6 +62,12 @@ type searchView struct {
 	seq       int
 	cancel    context.CancelFunc
 	searchFn  func(context.Context, string) (*site.Result, error)
+	verifyFn  func(context.Context, string) (*site.Result, error)
+	captchaFn func(context.Context) ([]byte, error)
+
+	// The pending captcha, once the site asks for one.
+	challenge  *site.Challenge
+	captchaArt string
 }
 
 type typeaheadTickMsg struct {
@@ -266,9 +275,18 @@ func (v *searchView) runSearch(q string) tea.Cmd {
 	v.status = ""
 	v.errText = ""
 	v.pending = ""
+	captcha := v.captchaFn
 	return tea.Batch(v.spinner.Tick, func() tea.Msg {
 		res, err := v.searchFn(ctx, q)
-		return searchResultMsg{gen: gen, q: q, res: res, err: err}
+		msg := searchResultMsg{gen: gen, q: q, res: res, err: err}
+		// A challenge needs its image: fetch it now, on the same session.
+		var challenge *site.ChallengeError
+		if errors.As(err, &challenge) && captcha != nil {
+			if png, imgErr := captcha(ctx); imgErr == nil {
+				msg.captcha = png
+			}
+		}
+		return msg
 	})
 }
 
@@ -345,6 +363,45 @@ func (v *searchView) setError(err error) {
 	v.state = searchError
 	v.errText = err.Error()
 	v.status = "search failed"
+}
+
+// showChallenge switches to the captcha prompt with the image the site asked
+// for, rendered as terminal half-blocks.
+func (v *searchView) showChallenge(chal *site.Challenge, png []byte) {
+	v.challenge = chal
+	v.state = searchChallenge
+	v.errText = ""
+	v.status = "the site wants a captcha"
+	v.captchaArt = ""
+	if len(png) > 0 {
+		if art, err := captchaANSI(png); err == nil {
+			v.captchaArt = art
+		}
+	}
+	v.input.SetValue("")
+	v.lastValue = ""
+	v.pending = ""
+	v.input.Placeholder = "type the 4 characters, then Enter"
+	v.input.Prompt = "code> "
+	v.input.Focus()
+}
+
+// runVerify submits the typed captcha answer on the same session.
+func (v *searchView) runVerify(code string) tea.Cmd {
+	v.seq++
+	gen := v.seq
+	v.state = searchSearching
+	v.status = "verifying…"
+	verify := v.verifyFn
+	return tea.Batch(v.spinner.Tick, func() tea.Msg {
+		if verify == nil {
+			return searchResultMsg{gen: gen, q: code, err: fmt.Errorf("captcha verification is unavailable")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		res, err := verify(ctx, code)
+		return searchResultMsg{gen: gen, q: code, res: res, err: err}
+	})
 }
 
 func (v *searchView) Update(msg tea.Msg) (*searchView, tea.Cmd) {
@@ -439,6 +496,13 @@ func (v *searchView) Update(msg tea.Msg) (*searchView, tea.Cmd) {
 				if q == "" {
 					return v, nil
 				}
+				if v.state == searchChallenge && v.challenge != nil {
+					if len(q) != 4 {
+						v.status = "the captcha answer is four characters"
+						return v, nil
+					}
+					return v, v.runVerify(q)
+				}
 				return v, v.runSearch(q)
 			}
 			if v.list.SelectedItem() != nil && v.state == searchResults {
@@ -513,6 +577,11 @@ func (v *searchView) Update(msg tea.Msg) (*searchView, tea.Cmd) {
 		var cmd tea.Cmd
 		v.input, cmd = v.input.Update(msg)
 		q := v.input.Value()
+		if v.state == searchChallenge {
+			// The input carries the captcha answer here, not a query.
+			v.lastValue = q
+			return v, cmd
+		}
 		if q != v.lastValue {
 			v.lastValue = q
 			return v, tea.Batch(v.onChange(q), cmd)
@@ -532,6 +601,18 @@ func (v *searchView) View(width, height int) string {
 	parts = append(parts, titleStyle.Render("Online search — bilinovel.net"))
 	parts = append(parts, v.input.View())
 	switch v.state {
+	case searchChallenge:
+		parts = append(parts, dimmed("站点要求验证码 · type the 4 characters below and press Enter"))
+		if v.challenge != nil && v.challenge.Message != "" {
+			parts = append(parts, lipgloss.NewStyle().Foreground(lipgloss.Color("214")).
+				Render(v.challenge.Message))
+		}
+		if v.captchaArt != "" {
+			parts = append(parts, v.captchaArt)
+		} else {
+			parts = append(parts, dimmed("(captcha image unavailable — run `lnreadertui search` in a terminal)"))
+		}
+		return lipgloss.JoinVertical(lipgloss.Left, parts...)
 	case searchSearching:
 		parts = append(parts, v.spinner.View()+" searching… ")
 		parts = append(parts, dimmed(v.status))

@@ -34,6 +34,10 @@ window.__ModuleLoader__.load({
       searchHint: '输入即搜；回车立即搜索。',
       searching: '正在搜索…',
       searchFailed: '搜索失败',
+      captchaTitle: '站点要求验证码',
+      captchaHint: '输入图片里的 4 个字符；通过后 30 分钟内搜索免验证。',
+      captchaSubmit: '验证并搜索',
+      captchaNoImage: '（图片未能获取，请改用终端运行 lnreadertui search）',
       detailFailed: '获取详情失败',
       detail: '详情',
       download: '下载',
@@ -129,6 +133,10 @@ window.__ModuleLoader__.load({
       searchHint: 'Search as you type; Enter searches immediately.',
       searching: 'Searching…',
       searchFailed: 'Search failed',
+      captchaTitle: 'The site wants a captcha',
+      captchaHint: 'Type the four characters in the image. Once accepted, search works for 30 minutes.',
+      captchaSubmit: 'Verify and search',
+      captchaNoImage: '(no image could be fetched; run lnreadertui search in a terminal instead)',
       detailFailed: 'Could not load the detail page',
       detail: 'Detail',
       download: 'Download',
@@ -269,7 +277,14 @@ window.__ModuleLoader__.load({
       resetProgress: (id) => request(`/books/${encodeURIComponent(id)}/reset`, { method: 'POST', body: '{}' }),
       deleteBook: (id) => request(`/books/${encodeURIComponent(id)}/delete`, { method: 'POST', body: '{}' }),
       importPath: (path) => request('/import', { method: 'POST', body: JSON.stringify({ path }) }),
-      search: (query) => request(`/search?q=${encodeURIComponent(query)}`),
+      search: (query, captcha) => {
+        const params = new URLSearchParams({ q: query });
+        if (captcha?.challenge && captcha?.code) {
+          params.set('challenge', captcha.challenge);
+          params.set('code', captcha.code);
+        }
+        return request(`/search?${params.toString()}`);
+      },
       detail: (query) => request(`/detail?q=${encodeURIComponent(query)}`),
       download: (query) => request('/download', { method: 'POST', body: JSON.stringify({ query }) }),
       update: (query) => request('/update', { method: 'POST', body: JSON.stringify({ query }) }),
@@ -329,6 +344,14 @@ window.__ModuleLoader__.load({
       .nr-page[data-skin="nerv"] .nr-chip--warn{color:var(--nr-orange-hot);border-color:rgba(255,204,80,.35);background:rgba(255,204,80,.08)}
       .nr-page[data-skin="nerv"] .nr-chip--bad{color:var(--nr-red);border-color:rgba(255,48,48,.35);background:rgba(255,48,48,.10)}
       .nr-page[data-skin="nerv"] .nr-panel{border-radius:0;border:1px solid var(--nr-line-soft);background:var(--nr-panel)}
+      .nr-captcha{display:flex;flex-direction:column;gap:10px;align-items:flex-start;margin:12px 0 16px;
+        padding:12px 14px;border:1px solid var(--nr-orange-dim,#c87020);background:var(--nr-panel,#0c0c0a);max-width:420px}
+      .nr-captcha-title{font-family:var(--nr-mono,monospace);font-size:11px;letter-spacing:.14em;
+        text-transform:uppercase;color:var(--nr-orange,#ff9830)}
+      .nr-captcha-msg{color:var(--nr-red,#ff3030);font-size:12px}
+      .nr-captcha-img{width:183px;height:66px;image-rendering:pixelated;background:#fff;border:1px solid var(--nr-line,rgba(216,216,208,.2))}
+      .nr-captcha-input{max-width:120px;text-transform:uppercase;letter-spacing:.3em;font-family:var(--nr-mono,monospace)}
+      .nr-captcha-hint{font-size:11.5px;color:var(--nr-steel-dim,#888880)}
       .nr-page[data-skin="nerv"] .nr-body{position:relative;background-image:
         linear-gradient(var(--nr-line-soft) 1px,transparent 1px),
         linear-gradient(90deg,var(--nr-line-soft) 1px,transparent 1px);
@@ -1508,7 +1531,8 @@ window.__ModuleLoader__.load({
       const [booksError, setBooksError] = React.useState(null);
       const [filter, setFilter] = React.useState('');
       const [query, setQuery] = React.useState('');
-      const [search, setSearch] = React.useState({ status: 'idle', books: [], suggestion: '', error: null, for: '' });
+      const [search, setSearch] = React.useState({ status: 'idle', books: [], suggestion: '', error: null, for: '', challenge: null });
+      const [captchaCode, setCaptchaCode] = React.useState('');
       const [detail, setDetail] = React.useState(null);
       const [detailQuery, setDetailQuery] = React.useState(null);
       const [detailState, setDetailState] = React.useState({ loading: false, error: null });
@@ -1571,22 +1595,41 @@ window.__ModuleLoader__.load({
         return () => clearTimeout(timer);
       }, [query]);
 
-      const runSearch = React.useCallback(async (text) => {
+      const runSearch = React.useCallback(async (text, captcha) => {
         const token = ++searchToken.current;
-        setSearch({ status: 'loading', books: [], suggestion: '', error: null, for: text });
+        if (captcha === undefined) setSearch({ status: 'loading', books: [], suggestion: '', error: null, for: text, challenge: null });
         try {
-          const payload = await api.search(text);
+          const payload = await api.search(text, captcha);
           if (searchToken.current !== token) return;
+          if (payload.needsChallenge === true) {
+            // The site gates search behind an image captcha; the panel shows it
+            // and asks the reader for the four characters.
+            setSearch({
+              status: 'captcha',
+              books: [],
+              suggestion: '',
+              error: null,
+              for: text,
+              challenge: {
+                id: payload.challenge ?? '',
+                image: payload.captcha ?? '',
+                message: payload.message ?? '',
+              },
+            });
+            setCaptchaCode('');
+            return;
+          }
           setSearch({
             status: 'done',
             books: payload.books ?? [],
             suggestion: payload.suggestion ?? '',
             error: null,
             for: text,
+            challenge: null,
           });
         } catch (error) {
           if (searchToken.current !== token) return;
-          setSearch({ status: 'error', books: [], suggestion: '', error: error instanceof Error ? error.message : String(error), for: text });
+          setSearch({ status: 'error', books: [], suggestion: '', error: error instanceof Error ? error.message : String(error), for: text, challenge: null });
         }
       }, []);
 
@@ -1847,6 +1890,47 @@ window.__ModuleLoader__.load({
                   : null,
                 search.status === 'idle'
                   ? h('div', { key: 'idle', className: 'nr-empty' }, t('emptySearch'))
+                  : null,
+                search.status === 'captcha' && search.challenge !== null
+                  ? h('div', { key: 'captcha', className: 'nr-captcha' }, [
+                    h('div', { key: 'title', className: 'nr-captcha-title' }, t('captchaTitle')),
+                    search.challenge.message !== ''
+                      ? h('div', { key: 'message', className: 'nr-captcha-msg' }, search.challenge.message)
+                      : null,
+                    search.challenge.image !== ''
+                      ? h('img', {
+                        key: 'image',
+                        className: 'nr-captcha-img',
+                        src: search.challenge.image,
+                        alt: t('captchaTitle'),
+                      })
+                      : h('div', { key: 'noimage', className: 'nr-subtle' }, t('captchaNoImage')),
+                    h('div', { key: 'row', className: 'nr-row' }, [
+                      h('input', {
+                        key: 'code',
+                        className: 'nr-input nr-captcha-input',
+                        value: captchaCode,
+                        maxLength: 4,
+                        autoComplete: 'off',
+                        spellCheck: false,
+                        placeholder: 'ABCD',
+                        onChange: (event) => setCaptchaCode(event.target.value.replace(/[^0-9a-z]/gi, '').slice(0, 4)),
+                        onKeyDown: (event) => {
+                          if (event.key !== 'Enter' || captchaCode.length !== 4) return;
+                          event.preventDefault();
+                          runSearch(search.for, { challenge: search.challenge.id, code: captchaCode });
+                        },
+                      }),
+                      h('button', {
+                        key: 'submit',
+                        type: 'button',
+                        className: 'nr-btn nr-btn--primary',
+                        disabled: captchaCode.length !== 4,
+                        onClick: () => runSearch(search.for, { challenge: search.challenge.id, code: captchaCode }),
+                      }, t('captchaSubmit')),
+                    ]),
+                    h('div', { key: 'hint', className: 'nr-captcha-hint' }, t('captchaHint')),
+                  ])
                   : null,
                 search.status === 'done' && search.books.length === 0
                   ? h('div', { key: 'none', className: 'nr-empty' }, t('noResults'))
