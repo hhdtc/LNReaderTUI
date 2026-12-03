@@ -115,3 +115,34 @@ func TestSessionClearCookiesAfterTrust(t *testing.T) {
 		t.Fatalf("cookie file still present: %v", err)
 	}
 }
+
+// TestHostOnlyCookieRoundTrip: the site's verified marker has no Domain
+// attribute. Losing it across processes breaks the challenge (the site answers
+// every answer with "验证码错误或已过期"), so it must round-trip by host.
+func TestHostOnlyCookieRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	first, err := OpenSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse("https://" + siteHost + "/")
+	first.jar.SetCookies(u, []*fhttp.Cookie{{
+		Name: "jieqiSearchVerified_article", Value: "abc123", Path: "/", Secure: true, HttpOnly: true,
+	}})
+	first.pending = &Challenge{Keyword: "魔法", ID: "deadbeef"}
+	first.Close()
+
+	second, err := OpenSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	for _, group := range second.jar.GetAllCookies() {
+		for _, c := range group {
+			if c.Name == "jieqiSearchVerified_article" && c.Value == "abc123" {
+				return
+			}
+		}
+	}
+	t.Fatalf("host-only cookie lost: %+v", second.jar.GetAllCookies())
+}

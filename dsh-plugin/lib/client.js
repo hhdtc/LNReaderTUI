@@ -38,6 +38,7 @@ window.__ModuleLoader__.load({
       captchaHint: '输入图片里的 4 个字符；通过后 30 分钟内搜索免验证。',
       captchaSubmit: '验证并搜索',
       captchaNoImage: '（图片未能获取，请改用终端运行 lnreadertui search）',
+      captchaRefresh: '换一张',
       detailFailed: '获取详情失败',
       detail: '详情',
       download: '下载',
@@ -137,6 +138,7 @@ window.__ModuleLoader__.load({
       captchaHint: 'Type the four characters in the image. Once accepted, search works for 30 minutes.',
       captchaSubmit: 'Verify and search',
       captchaNoImage: '(no image could be fetched; run lnreadertui search in a terminal instead)',
+      captchaRefresh: 'New image',
       detailFailed: 'Could not load the detail page',
       detail: 'Detail',
       download: 'Download',
@@ -349,7 +351,7 @@ window.__ModuleLoader__.load({
       .nr-captcha-title{font-family:var(--nr-mono,monospace);font-size:11px;letter-spacing:.14em;
         text-transform:uppercase;color:var(--nr-orange,#ff9830)}
       .nr-captcha-msg{color:var(--nr-red,#ff3030);font-size:12px}
-      .nr-captcha-img{width:183px;height:66px;image-rendering:pixelated;background:#fff;border:1px solid var(--nr-line,rgba(216,216,208,.2))}
+      .nr-captcha-img{width:244px;height:88px;background:#fff;border:1px solid var(--nr-line,rgba(216,216,208,.2))}
       .nr-captcha-input{max-width:120px;text-transform:uppercase;letter-spacing:.3em;font-family:var(--nr-mono,monospace)}
       .nr-captcha-hint{font-size:11.5px;color:var(--nr-steel-dim,#888880)}
       .nr-page[data-skin="nerv"] .nr-body{position:relative;background-image:
@@ -1909,6 +1911,13 @@ window.__ModuleLoader__.load({
                       })
                       : h('div', { key: 'noimage', className: 'nr-subtle' }, t('captchaNoImage')),
                     h('div', { key: 'row', className: 'nr-row' }, [
+                      h('button', {
+                        key: 'refresh',
+                        type: 'button',
+                        className: 'nr-btn nr-btn--ghost',
+                        title: t('captchaRefresh'),
+                        onClick: () => runSearch(search.for),
+                      }, t('captchaRefresh')),
                       h('input', {
                         key: 'code',
                         className: 'nr-input nr-captcha-input',

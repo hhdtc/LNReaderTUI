@@ -80,6 +80,11 @@ func htmlUnescape(s string) string {
 // cookieFile is where a pending session is stored.
 const cookieFile = "search-cookies.json"
 
+// siteHost is the host the search session belongs to. Host-only cookies (the
+// ones without a Domain attribute, including the site's own verified marker)
+// are stored against this host.
+const siteHost = "www.bilinovel.net"
+
 // storedCookie is one serialized cookie.
 type storedCookie struct {
 	Name     string `json:"name"`
@@ -159,7 +164,8 @@ func (s *Session) load() {
 	for _, sc := range cookies {
 		host := strings.TrimPrefix(sc.Domain, ".")
 		if host == "" {
-			continue
+			// Host-only cookie: the jar keys it by the request host.
+			host = siteHost
 		}
 		u := &url.URL{Scheme: "https", Host: host, Path: sc.Path}
 		if u.Path == "" {
@@ -190,8 +196,15 @@ func (s *Session) save() {
 				continue
 			}
 			seen[key] = true
+			domain := c.Domain
+			if domain == "" {
+				// Host-only cookie: remember the host it belongs to, or the next
+				// process cannot restore it and the challenge dies with the
+				// session that asked for it.
+				domain = siteHost
+			}
 			sc := storedCookie{
-				Name: c.Name, Value: c.Value, Domain: c.Domain, Path: c.Path,
+				Name: c.Name, Value: c.Value, Domain: domain, Path: c.Path,
 				Secure: c.Secure, HTTPOnly: c.HttpOnly,
 			}
 			if !c.Expires.IsZero() {
@@ -283,7 +296,8 @@ func (s *Session) Verify(ctx context.Context, code string) (*Result, error) {
 		"searchkey":        {s.pending.Keyword},
 		"searchtype":       {"all"},
 		"search_challenge": {s.pending.ID},
-		"search_code":      {strings.ToUpper(strings.TrimSpace(code))},
+		// The site's glyphs mix cases: send the answer exactly as read.
+		"search_code": {strings.TrimSpace(code)},
 	}
 	resp, body, err := s.post(ctx, form)
 	if err != nil {
