@@ -339,12 +339,27 @@ func (v *searchView) applyDetail(m detailLoadedMsg) {
 	v.detailDirty = true
 }
 
+// resetPrompt restores the query input after a captcha round, so the reader can
+// type the next title instead of staring at a `code>` prompt.
+func (v *searchView) resetPrompt() {
+	v.challenge = nil
+	v.captchaArt = ""
+	v.input.SetValue("")
+	v.lastValue = ""
+	v.pending = ""
+	v.input.Prompt = "> "
+	v.input.Placeholder = "search bilinovel.net… (results appear as you type)"
+	v.input.Focus()
+}
+
 func (v *searchView) setResult(res *site.Result) {
 	if res == nil {
 		v.state = searchError
 		v.errText = "search returned no usable response"
 		return
 	}
+	// A captcha answer lands here: give the query box back.
+	v.resetPrompt()
 	v.state = searchResults
 	v.status = fmt.Sprintf("%d result(s)", res.Total)
 	if res.Suggestion != "" {
@@ -360,6 +375,7 @@ func (v *searchView) setResult(res *site.Result) {
 }
 
 func (v *searchView) setError(err error) {
+	v.resetPrompt()
 	v.state = searchError
 	v.errText = err.Error()
 	v.status = "search failed"
