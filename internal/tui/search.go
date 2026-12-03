@@ -339,9 +339,13 @@ func (v *searchView) applyDetail(m detailLoadedMsg) {
 	v.detailDirty = true
 }
 
-// resetPrompt restores the query input after a captcha round, so the reader can
-// type the next title instead of staring at a `code>` prompt.
-func (v *searchView) resetPrompt() {
+// endCaptchaRound restores the query input after a captcha round, so the reader
+// can type the next title instead of staring at a `code>` prompt. A normal
+// search keeps its query in the box (refining a query is the common case).
+func (v *searchView) endCaptchaRound() {
+	if v.challenge == nil {
+		return
+	}
 	v.challenge = nil
 	v.captchaArt = ""
 	v.input.SetValue("")
@@ -359,7 +363,7 @@ func (v *searchView) setResult(res *site.Result) {
 		return
 	}
 	// A captcha answer lands here: give the query box back.
-	v.resetPrompt()
+	v.endCaptchaRound()
 	v.state = searchResults
 	v.status = fmt.Sprintf("%d result(s)", res.Total)
 	if res.Suggestion != "" {
@@ -375,7 +379,7 @@ func (v *searchView) setResult(res *site.Result) {
 }
 
 func (v *searchView) setError(err error) {
-	v.resetPrompt()
+	v.endCaptchaRound()
 	v.state = searchError
 	v.errText = err.Error()
 	v.status = "search failed"
