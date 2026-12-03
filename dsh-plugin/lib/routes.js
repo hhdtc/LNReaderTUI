@@ -291,11 +291,33 @@ export function createNovelReader(options) {
     return { imported: Array.isArray(result.json) ? result.json : [] };
   }
 
-  async function search(query) {
+  async function search(query, captcha) {
     const text = query.trim();
     if (text === '') return { total: 0, books: [], suggestion: '' };
-    const result = await cli.run(['search', text, '--json'], { timeoutMs: SEARCH_TIMEOUT_MS });
+    // A captcha answer resumes the challenge this data directory's persisted
+    // session is waiting on.
+    const args = ['search', text];
+    if (typeof captcha?.challenge === 'string' && captcha.challenge !== '' &&
+        typeof captcha?.code === 'string' && captcha.code !== '') {
+      args.push('--challenge', captcha.challenge, '--code', captcha.code);
+    }
+    args.push('--json');
+    const result = await cli.run(args, { timeoutMs: SEARCH_TIMEOUT_MS });
     const payload = result.json ?? {};
+    if (payload.needsChallenge === true) {
+      // The site wants a human to read its captcha: hand the image to the panel.
+      const png = typeof payload.captchaPng === 'string' ? payload.captchaPng : '';
+      return {
+        needsChallenge: true,
+        query: typeof payload.query === 'string' ? payload.query : text,
+        challenge: typeof payload.challenge === 'string' ? payload.challenge : '',
+        message: typeof payload.message === 'string' ? payload.message : '',
+        captcha: png === '' ? '' : `data:image/png;base64,${png}`,
+        total: 0,
+        books: [],
+        suggestion: '',
+      };
+    }
     const items = Array.isArray(payload.Books) ? payload.Books : [];
     return {
       total: Number(payload.Total) || items.length,

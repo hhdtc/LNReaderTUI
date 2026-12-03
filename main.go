@@ -309,7 +309,11 @@ func searchWithSession(ctx context.Context, session *site.Session, query, code, 
 		if strings.TrimSpace(code) == "" {
 			return nil, fmt.Errorf("--challenge needs --code (the four characters in the image)")
 		}
-		return session.Verify(ctx, code)
+		res, err := session.Verify(ctx, code)
+		if asJSON {
+			return nil, reportChallenge(ctx, session, err)
+		}
+		return res, err
 	}
 
 	res, err := site.SearchWith(ctx, session, query)
@@ -320,7 +324,11 @@ func searchWithSession(ctx context.Context, session *site.Session, query, code, 
 
 	// A captcha answered by the caller in the same run (panel, scripts).
 	if strings.TrimSpace(code) != "" {
-		return session.Verify(ctx, code)
+		res, verifyErr := session.Verify(ctx, code)
+		if asJSON {
+			return nil, reportChallenge(ctx, session, verifyErr)
+		}
+		return res, verifyErr
 	}
 
 	png, imgErr := session.CaptchaPNG(ctx)
@@ -338,25 +346,59 @@ func searchWithSession(ctx context.Context, session *site.Session, query, code, 
 		return nil, fmt.Errorf("%w\nrun it again with --code CODE --challenge %s after reading the image, "+
 			"or run `lnreadertui search` in a terminal", err, captcha.ID)
 	}
-	path, pathErr := writeCaptcha(png)
-	if pathErr == nil {
-		fmt.Printf("站点要求验证码（%s）。图片已保存到 %s\n", captcha.Message, path)
+	reader := bufio.NewReader(os.Stdin)
+	for attempt := 0; attempt < 3; attempt++ {
+		png, imgErr := session.CaptchaPNG(ctx)
+		if imgErr == nil {
+			if path, pathErr := writeCaptcha(png); pathErr == nil {
+				fmt.Printf("站点要求验证码（%s）。图片已保存到 %s\n", captcha.Message, path)
+			}
+			fmt.Println(renderCaptchaANSI(png))
+		}
+		fmt.Printf("验证码（4 位，回车提交）> ")
+		line, readErr := reader.ReadString('\n')
+		if readErr != nil && strings.TrimSpace(line) == "" {
+			return nil, fmt.Errorf("no captcha answer: %w", readErr)
+		}
+		res, verifyErr := session.Verify(ctx, strings.TrimSpace(line))
+		if verifyErr == nil {
+			return res, nil
+		}
+		var next *site.ChallengeError
+		if !errors.As(verifyErr, &next) {
+			return nil, verifyErr
+		}
+		captcha = next
+		fmt.Println(next.Message)
 	}
-	if imgErr == nil {
-		fmt.Println(renderCaptchaANSI(png))
-	}
-	fmt.Printf("验证码（4 位，回车提交）> ")
-	line, readErr := bufio.NewReader(os.Stdin).ReadString('\n')
-	if readErr != nil && strings.TrimSpace(line) == "" {
-		return nil, fmt.Errorf("no captcha answer: %w", readErr)
-	}
-	return session.Verify(ctx, strings.TrimSpace(line))
+	return nil, fmt.Errorf("the captcha was rejected three times")
 }
 
 // toRGBA converts one image pixel to 8-bit RGB.
 func toRGBA(c color.Color) color.RGBA {
 	r, g, b, _ := c.RGBA()
 	return color.RGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8), A: 255}
+}
+
+// reportChallenge prints a challenge as JSON so a UI can render it, and
+// returns nil when the error was exactly that. A rejected answer therefore
+// exits successfully with a fresh challenge instead of a CLI failure.
+func reportChallenge(ctx context.Context, session *site.Session, err error) error {
+	var captcha *site.ChallengeError
+	if !errors.As(err, &captcha) {
+		return err
+	}
+	payload := challengePayload{
+		NeedsChallenge: true,
+		Query:          captcha.Keyword,
+		Challenge:      captcha.ID,
+		Message:        captcha.Message,
+	}
+	if png, imgErr := session.CaptchaPNG(ctx); imgErr == nil {
+		payload.CaptchaPNG = base64.StdEncoding.EncodeToString(png)
+	}
+	printJSON(payload)
+	return nil
 }
 
 // writeCaptcha stores the captcha PNG so a human can open it, and returns the
