@@ -9,7 +9,7 @@
  * import).
  */
 
-import { stat } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { readBookCover, readBookFile, readBookImage } from './book.js';
 import { createCli } from './cli.js';
 import { readSettings, saveSettings } from './settings.js';
@@ -310,7 +310,21 @@ export function createNovelReader(options) {
     }
     args.push('--json');
     const result = await cli.run(args, { timeoutMs: SEARCH_TIMEOUT_MS });
-    const payload = result.json ?? {};
+    // Temporary diagnostic: one line per search so a mismatch between the tab's
+    // bundle and this host can be read without asking for the browser console.
+    void recordSearch(dataDir, { query: text, client, args, code: result.code,
+      stdout: head(result.stdout, 400), stderr: head(result.stderr, 400),
+      parsed: result.json === null ? null : Object.keys(result.json) });
+    if (result.json === null || typeof result.json !== 'object') {
+      // Never answer "0 results" for output we could not read: that hides a
+      // broken CLI behind an empty search.
+      const error = new Error(
+        `lnreadertui printed no JSON (exit ${result.code}); stdout: ${head(result.stdout)} stderr: ${head(result.stderr)}`,
+      );
+      error.code = 'CLI_FAILED';
+      throw error;
+    }
+    const payload = result.json;
     if (payload.needsChallenge === true) {
       // The site wants a human to read its captcha: hand the image to the panel.
       const png = typeof payload.captchaPng === 'string' ? payload.captchaPng : '';
@@ -578,6 +592,26 @@ function errorBody(error) {
       message: error instanceof Error ? error.message : String(error),
     },
   };
+}
+
+/** Append one bounded diagnostic record next to the library. */
+async function recordSearch(dataDir, record) {
+  try {
+    const file = path.join(dataDir, 'dsh-search-debug.json');
+    let previous = [];
+    try {
+      previous = JSON.parse(await readFile(file, 'utf8'));
+      if (!Array.isArray(previous)) previous = [];
+    } catch { /* first run */ }
+    previous.push({ at: new Date().toISOString(), ...record });
+    await writeFile(file, `${JSON.stringify(previous.slice(-8), null, 2)}\n`, 'utf8');
+  } catch { /* diagnostics must never break search */ }
+}
+
+/** First non-empty lines of a stream, for a readable error. */
+function head(text, limit = 240) {
+  const value = String(text ?? '').trim();
+  return value === '' ? '(empty)' : value.slice(0, limit).replace(/\s+/g, ' ');
 }
 
 function sendJson(response, status, payload) {
