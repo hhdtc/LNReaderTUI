@@ -1775,6 +1775,9 @@ window.__ModuleLoader__.load({
             status !== null && status.cli !== undefined && status.cli.available === false
               ? h('span', { key: 'cli', className: 'nr-chip nr-chip--warn', title: status.cli.error ?? '' }, t('cliMissing'))
               : null,
+            status !== null && status.plugin?.version !== undefined
+              ? h('span', { key: 'plugin', className: 'nr-chip', title: status.dataDir }, `PLUGIN ${status.plugin.version}`)
+              : null,
             status !== null && status.cli?.version
               ? h('span', { key: 'version', className: 'nr-chip' }, String(status.cli.version))
               : null,

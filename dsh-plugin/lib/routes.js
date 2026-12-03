@@ -26,6 +26,9 @@ import {
 
 export const API_PREFIX = '/novel-reader/api';
 
+/** Version reported by /status so a stale panel bundle can be spotted. */
+export const PLUGIN_VERSION = '0.2.0';
+
 const MAX_BODY_BYTES = 64 * 1024;
 const SEARCH_TIMEOUT_MS = 60000;
 const DETAIL_TIMEOUT_MS = 90000;
@@ -132,6 +135,8 @@ export function createNovelReader(options) {
     return {
       dataDir,
       cli: cliStatus,
+      // The panel shows this so a stale browser bundle is obvious.
+      plugin: { version: PLUGIN_VERSION },
       books: bookCount,
       libraryError,
       runningJobs: [...jobs.values()].filter((entry) => entry.status === 'running').length,
