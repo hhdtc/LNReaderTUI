@@ -288,6 +288,16 @@ func runSearch(query string, asJSON bool, code, challenge string) {
 	}
 }
 
+// searchSession is the part of site.Session the CLI drives; a test can stand in
+// for the network.
+type searchSession interface {
+	site.Searcher
+	Verify(ctx context.Context, code string) (*site.Result, error)
+	CaptchaPNG(ctx context.Context) ([]byte, error)
+	Resume(keyword, id string)
+	Close()
+}
+
 // challengePayload is the JSON shape a panel renders when search needs a human.
 type challengePayload struct {
 	NeedsChallenge bool   `json:"needsChallenge"`
@@ -301,7 +311,7 @@ type challengePayload struct {
 // challenge, asks a human for the code when stdin is a terminal, or reports the
 // challenge as JSON for a UI to render. A nil result with a nil error means the
 // caller was told to take over.
-func searchWithSession(ctx context.Context, session *site.Session, query, code, challenge string,
+func searchWithSession(ctx context.Context, session searchSession, query, code, challenge string,
 	asJSON bool) (*site.Result, error) {
 
 	if challenge != "" {
@@ -310,9 +320,11 @@ func searchWithSession(ctx context.Context, session *site.Session, query, code, 
 			return nil, fmt.Errorf("--challenge needs --code (the four characters in the image)")
 		}
 		res, err := session.Verify(ctx, code)
-		if asJSON {
+		if err != nil && asJSON {
 			return nil, reportChallenge(ctx, session, err)
 		}
+		// A successful answer is the result: it must reach the caller, or the
+		// panel sees an empty stdout and reports a broken CLI.
 		return res, err
 	}
 
@@ -325,7 +337,7 @@ func searchWithSession(ctx context.Context, session *site.Session, query, code, 
 	// A captcha answered by the caller in the same run (panel, scripts).
 	if strings.TrimSpace(code) != "" {
 		res, verifyErr := session.Verify(ctx, code)
-		if asJSON {
+		if verifyErr != nil && asJSON {
 			return nil, reportChallenge(ctx, session, verifyErr)
 		}
 		return res, verifyErr
@@ -383,7 +395,7 @@ func toRGBA(c color.Color) color.RGBA {
 // reportChallenge prints a challenge as JSON so a UI can render it, and
 // returns nil when the error was exactly that. A rejected answer therefore
 // exits successfully with a fresh challenge instead of a CLI failure.
-func reportChallenge(ctx context.Context, session *site.Session, err error) error {
+func reportChallenge(ctx context.Context, session searchSession, err error) error {
 	var captcha *site.ChallengeError
 	if !errors.As(err, &captcha) {
 		return err

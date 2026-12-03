@@ -112,9 +112,15 @@ func Search(ctx context.Context, query string) (*Result, error) {
 	return SearchWith(ctx, s, query)
 }
 
+// Searcher is the part of a search session a caller needs; *Session is one, and
+// tests can stand in for the network with another.
+type Searcher interface {
+	Search(ctx context.Context, query string) (*Result, error)
+}
+
 // SearchWith runs a search on an existing session, falling back to relaxed
 // substring queries when the first search yields no results.
-func SearchWith(ctx context.Context, s *Session, query string) (*Result, error) {
+func SearchWith(ctx context.Context, s Searcher, query string) (*Result, error) {
 	result, err := s.Search(ctx, query)
 	if err != nil {
 		return nil, err
@@ -252,7 +258,7 @@ const (
 	fallbackMaxCandLen = 12
 )
 
-func fuzzyFallback(ctx context.Context, s *Session, query string) *Result {
+func fuzzyFallback(ctx context.Context, s Searcher, query string) *Result {
 	n := len([]rune(query))
 	if n < 3 {
 		return nil
