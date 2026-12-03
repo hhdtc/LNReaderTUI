@@ -346,6 +346,8 @@ window.__ModuleLoader__.load({
       .nr-page[data-skin="nerv"] .nr-chip--warn{color:var(--nr-orange-hot);border-color:rgba(255,204,80,.35);background:rgba(255,204,80,.08)}
       .nr-page[data-skin="nerv"] .nr-chip--bad{color:var(--nr-red);border-color:rgba(255,48,48,.35);background:rgba(255,48,48,.10)}
       .nr-page[data-skin="nerv"] .nr-panel{border-radius:0;border:1px solid var(--nr-line-soft);background:var(--nr-panel)}
+      .nr-trace{display:block;margin-top:8px;font-family:var(--nr-mono,monospace);font-size:10.5px;
+        letter-spacing:.08em;color:var(--nr-steel-dim,#888880)}
       .nr-captcha{display:flex;flex-direction:column;gap:10px;align-items:flex-start;margin:12px 0 16px;
         padding:12px 14px;border:1px solid var(--nr-orange-dim,#c87020);background:var(--nr-panel,#0c0c0a);max-width:420px}
       .nr-captcha-title{font-family:var(--nr-mono,monospace);font-size:11px;letter-spacing:.14em;
@@ -1947,7 +1949,13 @@ window.__ModuleLoader__.load({
                   ])
                   : null,
                 search.status === 'done' && search.books.length === 0
-                  ? h('div', { key: 'none', className: 'nr-empty' }, t('noResults'))
+                  ? h('div', { key: 'none', className: 'nr-empty' }, [
+                    h('span', { key: 'text' }, t('noResults')),
+                    h('span', {
+                      key: 'trace',
+                      className: 'nr-trace',
+                    }, `host ${status?.plugin?.version ?? '?'} · tab ${CLIENT_BUILD} · reply total=${search.books.length}`),
+                  ])
                   : null,
                 search.suggestion !== ''
                   ? h('div', { key: 'suggestion', className: 'nr-subtle' }, `did you mean: ${search.suggestion}`)
