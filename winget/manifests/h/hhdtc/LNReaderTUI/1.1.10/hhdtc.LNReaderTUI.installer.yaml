@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
+
+PackageIdentifier: hhdtc.LNReaderTUI
+PackageVersion: 1.1.10
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+- RelativeFilePath: lnreadertui.exe
+  PortableCommandAlias: lnreadertui
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/hhdtc/LNReaderTUI/releases/download/v1.1.10/lnreadertui-windows-amd64.zip
+  InstallerSha256: AA780061903D96964E44444DF3EFF695E018F66E7B0EE32F494569B9E8F72619
+- Architecture: arm64
+  InstallerUrl: https://github.com/hhdtc/LNReaderTUI/releases/download/v1.1.10/lnreadertui-windows-arm64.zip
+  InstallerSha256: D376CE164F2D96B9E0505416FE1CB2CEB41A79B446DD050C7B851D38C26BC572
+ManifestType: installer
+ManifestVersion: 1.12.0
