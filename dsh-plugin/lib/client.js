@@ -280,7 +280,7 @@ window.__ModuleLoader__.load({
       deleteBook: (id) => request(`/books/${encodeURIComponent(id)}/delete`, { method: 'POST', body: '{}' }),
       importPath: (path) => request('/import', { method: 'POST', body: JSON.stringify({ path }) }),
       search: (query, captcha) => {
-        const params = new URLSearchParams({ q: query });
+        const params = new URLSearchParams({ q: query, client: CLIENT_BUILD });
         if (captcha?.challenge && captcha?.code) {
           params.set('challenge', captcha.challenge);
           params.set('code', captcha.code);
@@ -884,6 +884,8 @@ window.__ModuleLoader__.load({
     // ── reader ──────────────────────────────────────────────────────────────
 
     /** Gap between page columns; also the distance a flip travels minus one page. */
+    /** Bundle build this client speaks for; the host refuses older tabs. */
+    const CLIENT_BUILD = '0.2.1';
     const READER_GAP = 88;
     /** Font stacks the settings offer (system fonts only: no webfont requests). */
     const READER_FONTS = {

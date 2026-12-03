@@ -1,6 +1,6 @@
 {
   "name": "dsh-novel-reader",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Light-novel library and reader panel for DSH Web: shares LNReaderTUI's downloads and reading positions",
   "type": "module",
   "main": "lib/index.js",

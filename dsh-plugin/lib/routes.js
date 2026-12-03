@@ -27,7 +27,7 @@ import {
 export const API_PREFIX = '/novel-reader/api';
 
 /** Version reported by /status so a stale panel bundle can be spotted. */
-export const PLUGIN_VERSION = '0.2.0';
+export const PLUGIN_VERSION = '0.2.1';
 
 const MAX_BODY_BYTES = 64 * 1024;
 const SEARCH_TIMEOUT_MS = 60000;
@@ -114,7 +114,7 @@ export function createNovelReader(options) {
     ['GET', /^\/search$/, (_match, _body, url) => search(url.searchParams.get('q') ?? '', {
       challenge: url.searchParams.get('challenge') ?? '',
       code: url.searchParams.get('code') ?? '',
-    })],
+    }, url.searchParams.get('client') ?? '')],
     ['GET', /^\/detail$/, (_match, _body, url) => detail(url.searchParams.get('q') ?? '')],
     ['POST', /^\/download$/, (_match, body) => download(body)],
     ['POST', /^\/update$/, (_match, body) => update(body)],
@@ -291,7 +291,14 @@ export function createNovelReader(options) {
     return { imported: Array.isArray(result.json) ? result.json : [] };
   }
 
-  async function search(query, captcha) {
+  async function search(query, captcha, client) {
+    // A browser tab can keep an old bundle across a host reload. Refuse it
+    // loudly instead of answering an older contract with "0 results".
+    if (client !== PLUGIN_VERSION) {
+      const error = new Error(`panel bundle ${client || '(unknown)'} is stale; reload the page (Ctrl+Shift+R) to pick up ${PLUGIN_VERSION}`);
+      error.code = 'CLIENT_OUTDATED';
+      throw error;
+    }
     const text = query.trim();
     if (text === '') return { total: 0, books: [], suggestion: '' };
     // A captcha answer resumes the challenge this data directory's persisted
@@ -558,7 +565,7 @@ function errorStatus(error) {
   const code = typeof error?.code === 'string' ? error.code : 'INTERNAL';
   if (code === 'BAD_REQUEST') return 400;
   if (code === 'BOOK_NOT_FOUND' || code === 'CHAPTER_NOT_FOUND' || code === 'JOB_NOT_FOUND' || code === 'IMAGE_NOT_FOUND') return 404;
-  if (code === 'BOOK_MISSING' || code === 'CLI_MISSING') return 409;
+  if (code === 'BOOK_MISSING' || code === 'CLI_MISSING' || code === 'CLIENT_OUTDATED') return 409;
   if (code === 'CLI_FAILED') return 502;
   return 500;
 }
